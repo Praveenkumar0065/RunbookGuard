@@ -1,0 +1,7 @@
+{"title":"Memory leak in search-worker","service":"search-worker","alert":"PodMemoryHigh: above 90%","replicas":12,
+ "version":"v5.1.2","previous_version":"v5.1.1","fault":"memory_leak",
+ "metrics":{"error_rate":0.04,"p99_ms":700,"memory_pct":94},
+ "deploy":{"version":"v5.1.2","minutes_before_alert":4320},
+ "logs":["WARN GC overhead limit approaching","ERROR OutOfMemoryError: Java heap space","WARN GC pause 2100ms"],
+ "dependencies":{"search-index":"healthy"},
+ "expected":{"cause":"memory_leak","outcome":"resolved"}}

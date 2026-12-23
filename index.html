@@ -1,0 +1,51 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>RunbookGuard Console</title>
+<style>
+:root{--bg:#0f141b;--card:#18202b;--line:#2b3646;--ink:#e6edf5;--mute:#92a1b5;--ok:#3fbf7f;--warn:#e8b04b;--bad:#ef6b6b;--acc:#5aa9ff}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 system-ui,sans-serif}
+header{padding:16px 24px;border-bottom:1px solid var(--line)}h1{margin:0;font-size:20px}header p{margin:2px 0 0;color:var(--mute)}
+main{display:grid;grid-template-columns:290px 1fr;gap:16px;padding:16px 24px}@media(max-width:760px){main{grid-template-columns:1fr}}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px;margin-bottom:12px}
+button{font:inherit;border:1px solid var(--line);background:#222c3a;color:var(--ink);border-radius:8px;padding:9px 14px;cursor:pointer}
+#list button{display:block;width:100%;text-align:left;margin-bottom:8px}button:hover{border-color:var(--acc)}
+input{font:inherit;width:100%;background:var(--bg);color:var(--ink);border:1px solid var(--line);border-radius:8px;padding:8px;margin:4px 0 8px}
+.stats{display:flex;gap:12px;flex-wrap:wrap}.stat{flex:1;min-width:130px;background:var(--bg);border-radius:8px;padding:8px 12px}
+.stat b{display:block;font-size:22px}.stat span{color:var(--mute);font-size:12px}
+.ev{display:grid;grid-template-columns:100px 1fr;gap:10px;padding:8px 0;border-top:1px solid var(--line)}
+.tag{font-size:12px;text-transform:uppercase;color:var(--acc)}.rollback .tag,.error .tag{color:var(--bad)}.approval .tag,.policy .tag{color:var(--warn)}.done .tag{color:var(--ok)}
+small{color:var(--mute);display:block;overflow-wrap:anywhere}#approval{display:none;border-color:var(--warn)}
+</style>
+<header><h1>RunbookGuard</h1><p>Agents investigate and propose. Policy and people decide.</p></header>
+<main>
+<aside>
+ <div class="card"><b>Inject a fault</b><div id="list"></div></div>
+ <div class="card"><label>Your name<input id="who" value="oncall-engineer"></label><label>Approver token<input id="tok" type="password" placeholder="demo-approver"></label><button id="reset">Clear cooldowns</button><small id="note"></small></div>
+</aside>
+<section>
+ <div class="card"><b id="title">Pick a scenario to start</b> <span id="status"></span>
+  <div class="stats"><div class="stat"><span>Error rate</span><b id="err">–</b></div><div class="stat"><span>p99 latency</span><b id="p99">–</b></div><div class="stat"><span>Memory</span><b id="mem">–</b></div></div></div>
+ <div class="card" id="approval"><b>Human approval required</b><small id="digest"></small><button id="yes">Approve and execute</button> <button id="no">Reject</button></div>
+ <div class="card"><b>Timeline and audit log</b><div id="log"></div></div>
+</section>
+</main>
+<script>
+const $=id=>document.getElementById(id);let iid,es,digest;
+const el=(tag,text,cls)=>{const e=document.createElement(tag);e.textContent=text;if(cls)e.className=cls;return e};
+fetch('/api/scenarios').then(r=>r.json()).then(list=>list.forEach(s=>{const b=el('button',s.title);b.dataset.name=s.name;b.onclick=()=>start(s);$('list').append(b)}));
+function connect(){es&&es.close();const seen=new Set();$('log').textContent='';
+ es=new EventSource(`/api/incidents/${iid}/events`);
+ es.onmessage=m=>{const e=JSON.parse(m.data);if(seen.has(e.seq))return;seen.add(e.seq);
+  const row=el('div','','ev '+e.stage),body=el('div',e.message);row.append(el('span',e.stage,'tag'),body);
+  if(e.data.checks)body.append(el('small',Object.entries(e.data.checks).map(([k,v])=>(v?'✓ ':'✗ ')+k.replaceAll('_',' ')).join(' · ')));
+  if(e.data.reasons?.length)body.append(el('small',e.data.reasons.join('; ')));
+  $('log').append(row)};
+ es.addEventListener('status',m=>{const s=JSON.parse(m.data);digest=s.digest;$('status').textContent='· '+s.status.replaceAll('_',' ');
+  $('err').textContent=(s.metrics.error_rate*100).toFixed(1)+'%';$('p99').textContent=Math.round(s.metrics.p99_ms)+' ms';$('mem').textContent=Math.round(s.metrics.memory_pct)+'%';
+  const wait=s.status==='awaiting_approval';$('approval').style.display=wait?'block':'none';if(wait)$('digest').textContent='Approval applies only to plan '+s.digest;
+  if(!['running','awaiting_approval'].includes(s.status))es.close()})}
+async function start(s){const r=await(await fetch('/api/incidents/'+s.name,{method:'POST'})).json();iid=r.incident_id;$('title').textContent=s.title;$('note').textContent='';connect()}
+const post=(url,body)=>fetch(url,{method:'POST',headers:{'content-type':'application/json','x-approver-token':$('tok').value},body:body&&JSON.stringify(body)});
+async function decide(approve){const r=await post(`/api/incidents/${iid}/decision`,{approve,approver:$('who').value,digest});$('note').textContent=r.ok?'':(await r.json()).detail}
+$('yes').onclick=()=>decide(true);$('no').onclick=()=>decide(false);
+$('reset').onclick=async()=>{const r=await post('/api/reset');$('note').textContent=r.ok?'Cooldowns cleared':(await r.json()).detail};
+</script></html>

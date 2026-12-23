@@ -1,0 +1,7 @@
+{"title":"Bad deploy of checkout-api","service":"checkout-api","alert":"HighErrorRate: 5xx above 5%","replicas":8,
+ "version":"v2.4.0","previous_version":"v2.3.9","fault":"bad_deploy",
+ "metrics":{"error_rate":0.18,"p99_ms":900,"memory_pct":48},
+ "deploy":{"version":"v2.4.0","minutes_before_alert":6},
+ "logs":["ERROR NullPointerException in PaymentMapper.map (build v2.4.0)","ERROR NullPointerException in PaymentMapper.map (build v2.4.0)","INFO health check ok"],
+ "dependencies":{"payments-db":"healthy"},
+ "expected":{"cause":"bad_deploy","outcome":"resolved"}}
