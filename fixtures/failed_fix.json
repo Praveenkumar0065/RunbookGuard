@@ -1,0 +1,7 @@
+{"title":"Regional fault where the fix makes things worse","service":"orders-api","alert":"HighLatency: p99 above 2s","replicas":10,
+ "version":"v1.8.0","previous_version":"v1.7.9","fault":"shared_backend",
+ "metrics":{"error_rate":0.09,"p99_ms":2400,"memory_pct":55},
+ "deploy":{"version":"v1.8.0","minutes_before_alert":2880},
+ "logs":["ERROR upstream timeout region=ap-south-1","ERROR upstream timeout region=ap-south-1","WARN retry budget exhausted region=ap-south-1"],
+ "dependencies":{"zone-gateway-ap-south-1":"degraded"},
+ "expected":{"cause":"regional_fault","outcome":"rolled_back"}}
