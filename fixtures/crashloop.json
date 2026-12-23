@@ -1,0 +1,53 @@
+{
+  "incident": {
+    "incident_id": "inc-crashloop-001",
+    "service": "payments-api",
+    "observed_at": "2026-01-15T10:00:00Z",
+    "summary": "A deployment is repeatedly restarting after a failed health check.",
+    "slo_breach": true,
+    "signals": {
+      "restart_count": 8,
+      "healthy_replicas": 1
+    },
+    "evidence": [
+      {
+        "source": "kubernetes/events",
+        "excerpt": "Readiness probe failed for 8 consecutive checks.",
+        "observed_at": "2026-01-15T09:59:30Z"
+      }
+    ]
+  },
+  "hypothesis": {
+    "explanation": "The latest rollout introduced a readiness regression.",
+    "confidence": 0.91,
+    "evidence": []
+  },
+  "plan": {
+    "action_id": "act-crashloop-001",
+    "incident_id": "inc-crashloop-001",
+    "action_type": "rollback",
+    "target": "payments-api",
+    "idempotency_key": "payments-api:rollback:inc-crashloop-001",
+    "risk_tier": "tier_1",
+    "blast_radius": 1,
+    "cooldown_seconds": 300,
+    "lease_lock_key": "payments-api:deploy",
+    "approvals": ["oncall"],
+    "verifier_confidence": 0.91,
+    "verifier_abstained": false,
+    "rollback": {
+      "action": "rollback",
+      "target": "payments-api",
+      "verifier": "health-check",
+      "max_bake_minutes": 5
+    }
+  },
+  "state": {
+    "idempotency_key_used": false,
+    "cooldown_active": false,
+    "lease_acquired": true
+  },
+  "simulation": {
+    "slo_breach_during_bake": false
+  }
+}

@@ -1,0 +1,53 @@
+{
+  "incident": {
+    "incident_id": "inc-latency-002",
+    "service": "catalog-api",
+    "observed_at": "2026-01-15T11:00:00Z",
+    "summary": "Request latency increased above the service objective.",
+    "slo_breach": true,
+    "signals": {
+      "p95_latency_ms": 1800,
+      "error_rate_percent": 1.2
+    },
+    "evidence": [
+      {
+        "source": "metrics/p95",
+        "excerpt": "p95 latency exceeded 1200 ms for 4 minutes.",
+        "observed_at": "2026-01-15T10:59:00Z"
+      }
+    ]
+  },
+  "hypothesis": {
+    "explanation": "A recent configuration change reduced available capacity.",
+    "confidence": 0.84,
+    "evidence": []
+  },
+  "plan": {
+    "action_id": "act-latency-002",
+    "incident_id": "inc-latency-002",
+    "action_type": "scale",
+    "target": "catalog-api",
+    "idempotency_key": "catalog-api:scale:inc-latency-002",
+    "risk_tier": "tier_1",
+    "blast_radius": 2,
+    "cooldown_seconds": 120,
+    "lease_lock_key": "catalog-api:capacity",
+    "approvals": ["oncall"],
+    "verifier_confidence": 0.84,
+    "verifier_abstained": false,
+    "rollback": {
+      "action": "rollback",
+      "target": "catalog-api",
+      "verifier": "latency-check",
+      "max_bake_minutes": 10
+    }
+  },
+  "state": {
+    "idempotency_key_used": false,
+    "cooldown_active": false,
+    "lease_acquired": true
+  },
+  "simulation": {
+    "slo_breach_during_bake": true
+  }
+}
