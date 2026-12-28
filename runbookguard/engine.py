@@ -138,7 +138,10 @@ class Engine:
             result = self.graph.invoke(payload, {"configurable": {"thread_id": iid}, "recursion_limit": 12})
         except Exception as exc:
             run["status"] = "error"
-            self._emit(iid, "error", f"Run failed safely: {type(exc).__name__}: {exc}")
+            try:
+                self._emit(iid, "error", f"Run failed safely: {type(exc).__name__}: {exc}")
+            except Exception as emit_exc:
+                print(f"Audit log failed at error ({type(emit_exc).__name__}): {emit_exc}")
             return
         if result.get("__interrupt__"):
             run["pending"] = result["__interrupt__"][0].value["digest"]
@@ -146,7 +149,13 @@ class Engine:
             self._emit(iid, "approval", "Paused. Waiting for a human to approve.", digest=run["pending"])
         else:
             run["status"] = result["outcome"]
-            self._emit(iid, "done", f"Outcome: {result['outcome']}")
+            if result.get("plan") is not None and result["outcome"] not in ("abstained", "denied", "rejected", "blocked"):
+                try:
+                    self._emit(iid, "done", f"Outcome: {result['outcome']}")
+                except Exception as emit_exc:
+                    print(f"Audit log failed at done ({type(emit_exc).__name__}): {emit_exc}")
+            else:
+                self._emit(iid, "done", f"Outcome: {result['outcome']}")
 
     def run(self, iid: str):
         self._drive(iid, {"incident_id": iid})
