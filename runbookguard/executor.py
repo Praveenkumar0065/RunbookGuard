@@ -23,8 +23,8 @@ def execute(plan: ActionPlan, plane, locks, emit, sample_delay: float = 0.0) -> 
     def safe_emit(stage: str, msg: str, **data) -> None:
         try:
             emit(stage, msg, **data)
-        except Exception:
-            pass
+        except Exception as exc:
+            print(f"Audit log failed at {stage} ({type(exc).__name__}): {exc}")
 
     token = locks.acquire(plan.service)
     if token is None:
