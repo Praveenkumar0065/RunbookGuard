@@ -216,7 +216,7 @@ def test_gemini_request_format_header_and_no_quarantined_evidence(monkeypatch):
     monkeypatch.setattr(agents.urllib.request, "urlopen", fake_urlopen)
 
     hyps = agents.llm_investigator(snapshot("prompt_injection"))
-    assert captured["url"] == "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent"
+    assert captured["url"] == "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent"
     assert "test-secret-key" not in captured["url"]
     assert captured["key"] == "test-secret-key"
     cfg = captured["body"]["generationConfig"]
@@ -278,6 +278,53 @@ def test_gemini_retries_429_and_5xx_at_most_twice(monkeypatch):
     with pytest.raises(RuntimeError, match="HTTP 400"):
         agents.llm_investigator(snapshot("bad_deploy"))
     assert calls["n"] == 1
+
+
+def test_gemini_retries_timeouts_and_redacts_http_error_message(monkeypatch):
+    import io
+    import json
+    import urllib.error
+    monkeypatch.setenv("GEMINI_API_KEY", "test-secret-key")
+    monkeypatch.setattr(agents.time, "sleep", lambda s: None)
+
+    calls = {"n": 0}
+    def flaky_timeout(req, timeout=30):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise urllib.error.HTTPError(req.full_url, 429, "rate limit", {}, None)
+        if calls["n"] == 2:
+            raise TimeoutError("timed out")
+        return _FakeResp(_gemini_payload([{"cause": "bad_deploy", "summary": "ok", "citations": ["deploy-0"]}]))
+
+    monkeypatch.setattr(agents.urllib.request, "urlopen", flaky_timeout)
+    assert len(agents.llm_investigator(snapshot("bad_deploy"))) == 1
+    assert calls["n"] == 3
+
+    calls["n"] = 0
+    def always_timeout(req, timeout=30):
+        calls["n"] += 1
+        raise TimeoutError("read timed out")
+
+    monkeypatch.setattr(agents.urllib.request, "urlopen", always_timeout)
+    with pytest.raises(TimeoutError):
+        agents.llm_investigator(snapshot("bad_deploy"))
+    assert calls["n"] == 3
+
+    long_msg = "Bad key test-secret-key: " + ("x" * 200)
+    body = io.BytesIO(json.dumps({"error": {"message": long_msg}}).encode())
+    monkeypatch.setattr(
+        agents.urllib.request, "urlopen",
+        lambda req, timeout=30: (_ for _ in ()).throw(
+            urllib.error.HTTPError(req.full_url, 400, "bad request", {}, body)
+        ),
+    )
+    monkeypatch.setenv("RG_USE_LLM", "1")
+    _, meta = agents.investigate_with_meta(snapshot("bad_deploy"))
+    reason = meta["fallback_reason"]
+    assert "HTTP 400" in reason
+    assert "Bad key [REDACTED]:" in reason
+    assert "test-secret-key" not in reason
+    assert len(reason) < 200
 
 
 def test_engine_audit_records_investigator_and_fallback_without_key(monkeypatch):

@@ -92,7 +92,7 @@ def rule_investigator(snap: IncidentSnapshot) -> list[Hypothesis]:
     return out
 
 
-DEFAULT_GEMINI_MODEL = "gemini-3.8-flash"
+DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
 RETRYABLE_HTTP_CODES = {429, 500, 502, 503, 504}
 RESPONSE_SCHEMA = {
     "type": "array",
@@ -163,7 +163,33 @@ def llm_investigator(snap: IncidentSnapshot) -> list[Hypothesis]:
             if exc.code in RETRYABLE_HTTP_CODES and attempt < 2:
                 time.sleep(0.5 * (2 ** attempt))
                 continue
-            raise RuntimeError(f"Gemini API HTTP {exc.code}") from None
+            err_msg = ""
+            if exc.fp is not None:
+                try:
+                    raw_err = exc.read().decode("utf-8", errors="replace")
+                    parsed_err = json.loads(raw_err)
+                    if isinstance(parsed_err, dict) and isinstance(parsed_err.get("error"), dict):
+                        err_msg = str(parsed_err["error"].get("message", ""))
+                    else:
+                        err_msg = raw_err
+                except Exception:
+                    err_msg = ""
+            if err_msg:
+                err_msg = " ".join(err_msg.replace(api_key, "[REDACTED]").split())[:160]
+            detail = f": {err_msg}" if err_msg else ""
+            raise RuntimeError(f"Gemini API HTTP {exc.code}{detail}") from None
+        except TimeoutError:
+            if attempt < 2:
+                time.sleep(0.5 * (2 ** attempt))
+                continue
+            raise
+        except urllib.error.URLError as exc:
+            if isinstance(exc.reason, TimeoutError):
+                if attempt < 2:
+                    time.sleep(0.5 * (2 ** attempt))
+                    continue
+                raise TimeoutError("Gemini API timed out") from None
+            raise
     parts = body["candidates"][0]["content"]["parts"]
     text = "".join(p.get("text", "") for p in parts if not p.get("thought"))
     if not text:
