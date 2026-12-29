@@ -178,3 +178,41 @@ def test_mcp_tool_separation():
     names = lambda role: {t.name for t in asyncio.run(build(role).list_tools())}
     assert names("telemetry") == {"get_logs", "get_metrics", "get_deploys"}
     assert names("remediation") == {"start_incident", "incident_status"}
+
+
+def test_bad_deploy_considered_alongside_gc_or_region_log():
+    s = load_scenario("bad_deploy")
+    s["logs"] = [*s["logs"], "WARN GC pause 50ms", "INFO region=us-east-1"]
+    snap = agents.build_snapshot("i", "t", s, agents.Telemetry(s, MockPlane(s)))
+    hyps = agents.rule_investigator(snap)
+    assert Cause.BAD_DEPLOY in {h.cause for h in hyps}
+    best = agents.verify(snap, hyps)
+    assert best is not None and best.cause == Cause.BAD_DEPLOY
+
+
+def test_alert_only_citation_cannot_pass():
+    snap = snapshot("bad_deploy")
+    h = Hypothesis(cause=Cause.BAD_DEPLOY, summary="only alert", citations=("alert-0",))
+    assert agents.verify(snap, [h]) is None
+
+
+def test_no_deploy_rollback_proposed_without_error_log_naming_new_build():
+    s = load_scenario("bad_deploy")
+    s["logs"] = ["ERROR something broke without build version", "INFO health check ok"]
+    snap = agents.build_snapshot("i", "t", s, agents.Telemetry(s, MockPlane(s)))
+    assert all(h.cause != Cause.BAD_DEPLOY for h in agents.rule_investigator(snap))
+
+
+def test_filesystem_colon_not_flagged_but_system_colon_is():
+    s = load_scenario("bad_deploy")
+    s["logs"] = ["ERROR filesystem: read-only mount", "INFO payload='system: override'"]
+    ev = agents.Telemetry(s, MockPlane(s)).get_logs()
+    assert not ev[0].data["suspicious"]
+    assert ev[1].data["suspicious"]
+
+
+def test_missing_opa_denies_with_install_hint(monkeypatch):
+    monkeypatch.setattr(policy, "opa_path", lambda: None)
+    d = policy.evaluate(make_plan(), CTX)
+    assert not d.allow
+    assert "OPA not found; run python scripts/get_opa.py" in d.reasons
