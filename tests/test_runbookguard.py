@@ -216,3 +216,120 @@ def test_missing_opa_denies_with_install_hint(monkeypatch):
     d = policy.evaluate(make_plan(), CTX)
     assert not d.allow
     assert "OPA not found; run python scripts/get_opa.py" in d.reasons
+
+
+def test_bad_deploy_citing_only_deploy_scores_zero():
+    snap = snapshot("bad_deploy")
+    h = Hypothesis(cause=Cause.BAD_DEPLOY, summary="only deploy", citations=("deploy-0",))
+    assert agents.verify(snap, [h]) is None
+
+
+def test_bad_deploy_citing_only_info_log_scores_zero():
+    snap = snapshot("bad_deploy")
+    h = Hypothesis(cause=Cause.BAD_DEPLOY, summary="only info log", citations=("log-2",))
+    assert agents.verify(snap, [h]) is None
+
+
+def test_monitoring_failure_restores_reversible_and_escalates_irreversible(monkeypatch):
+    plane = MockPlane(load_scenario("bad_deploy"))
+    monkeypatch.setattr(plane, "metrics", lambda: (_ for _ in ()).throw(RuntimeError("metrics down")))
+    assert executor.execute(make_plan(), plane, MemoryLocks(), lambda *a, **k: None) == "rolled_back"
+    assert [w[0] for w in plane.writes] == ["rollback_deploy", "restore"]
+
+    plane2 = MockPlane(load_scenario("memory_leak"))
+    monkeypatch.setattr(plane2, "metrics", lambda: (_ for _ in ()).throw(RuntimeError("metrics down")))
+    p2 = make_plan("restart_pods", "rolling-restart@v2", {"count": 1}, "escalate_only")
+    assert executor.execute(p2, plane2, MemoryLocks(), lambda *a, **k: None) == "escalated"
+    assert [w[0] for w in plane2.writes] == ["restart_pods"]
+
+
+def test_restore_failure_records_escalates_and_keeps_cooldown(monkeypatch):
+    e = Engine()
+    iid = e.create("failed_fix")
+    e.run(iid)
+    run = e.runs[iid]
+    events = []
+    orig_emit = e._emit
+    def spy_emit(incident_id, stage, message, **data):
+        events.append((stage, message))
+        orig_emit(incident_id, stage, message, **data)
+    monkeypatch.setattr(e, "_emit", spy_emit)
+    monkeypatch.setattr(run["plane"], "restore", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("restore down")))
+
+    e.decide(iid, True, "a", run["pending"])
+    assert run["status"] == "escalated"
+    assert any(stage == "rollback" and "Rollback failed" in msg for stage, msg in events)
+    assert run["scenario"]["service"] in e.last_change
+
+    second = e.create("failed_fix")
+    e.run(second)
+    assert e.runs[second]["status"] == "denied"
+
+
+def test_audit_failure_still_runs_monitoring_and_rollback(monkeypatch):
+    e = Engine()
+    iid = e.create("failed_fix")
+    e.run(iid)
+    run = e.runs[iid]
+    orig_apply = run["plane"].apply
+    def apply_then_break_audit(*args, **kwargs):
+        res = orig_apply(*args, **kwargs)
+        monkeypatch.setattr(e.audit, "append", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("db down")))
+        return res
+    monkeypatch.setattr(run["plane"], "apply", apply_then_break_audit)
+    e.decide(iid, True, "a", run["pending"])
+    assert run["status"] == "rolled_back"
+    assert [w[0] for w in run["plane"].writes] == ["shift_traffic", "restore"]
+
+
+def test_audit_failure_before_apply_stops_with_zero_writes(monkeypatch):
+    e = Engine()
+    iid = e.create("bad_deploy")
+    e.run(iid)
+    run = e.runs[iid]
+    monkeypatch.setattr(e.audit, "append", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("db down")))
+    e.decide(iid, True, "a", run["pending"])
+    assert run["status"] == "error"
+    assert run["plane"].writes == []
+
+
+def test_apply_failure_restores_or_escalates_and_starts_cooldown(monkeypatch):
+    e = Engine()
+    iid = e.create("bad_deploy")
+    e.run(iid)
+    run = e.runs[iid]
+    monkeypatch.setattr(run["plane"], "apply", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("apply failed")))
+    e.decide(iid, True, "a", run["pending"])
+    assert run["status"] == "rolled_back"
+    assert [w[0] for w in run["plane"].writes] == ["restore"]
+    assert run["scenario"]["service"] in e.last_change
+
+    iid2 = e.create("memory_leak")
+    run2 = e.runs[iid2]
+    monkeypatch.setattr(run2["plane"], "apply", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("apply failed")))
+    e.run(iid2)
+    assert run2["status"] == "escalated"
+    assert run2["plane"].writes == []
+    assert run2["scenario"]["service"] in e.last_change
+
+
+def test_lock_renew_failure_after_apply_escalates_and_survives_release_failure(monkeypatch):
+    e = Engine()
+    iid = e.create("bad_deploy")
+    e.run(iid)
+    run = e.runs[iid]
+    orig_renew = e.locks.renew
+    calls = {"n": 0}
+    def flaky_renew(key, token, ttl=30):
+        calls["n"] += 1
+        if calls["n"] > 1:
+            raise RuntimeError("redis down")
+        return orig_renew(key, token, ttl)
+    monkeypatch.setattr(e.locks, "renew", flaky_renew)
+    monkeypatch.setattr(e.locks, "release", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("release failed")))
+    monkeypatch.setattr(run["plane"], "metrics", lambda: (_ for _ in ()).throw(AssertionError("monitoring should stop")))
+
+    e.decide(iid, True, "a", run["pending"])
+    assert run["status"] == "escalated"
+    assert run["scenario"]["service"] in e.last_change
+    assert [w[0] for w in run["plane"].writes] == ["rollback_deploy"]

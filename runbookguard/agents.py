@@ -127,8 +127,13 @@ def verify(snap: IncidentSnapshot, hyps: list[Hypothesis]) -> Hypothesis | None:
     for h in hyps:
         cited_ok = bool(h.citations) and all(
             c in by_id and not by_id[c].data.get("suspicious") for c in h.citations)
-        relevant_ok = cited_ok and any(
-            by_id[c].kind in RELEVANT_EVIDENCE[h.cause] for c in h.citations)
+        if h.cause == Cause.BAD_DEPLOY:
+            relevant_ok = cited_ok and any(
+                by_id[c].kind == "log" and by_id[c].text.startswith("ERROR") and deploy["version"] in by_id[c].text
+                for c in h.citations)
+        else:
+            relevant_ok = cited_ok and any(
+                by_id[c].kind in RELEVANT_EVIDENCE[h.cause] for c in h.citations)
         if h.cause == Cause.BAD_DEPLOY:
             checks = {"deploy_within_30_min": deploy["minutes_before_alert"] <= 30,
                       "repeated_error_names_new_build": sum(deploy["version"] in t for t in logs) >= 2,
