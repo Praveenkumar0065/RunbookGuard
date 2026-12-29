@@ -16,7 +16,12 @@ from .contracts import (ActionPlan, ActionType, Cause, Evidence, Hypothesis,
 
 MAX_TOOL_CALLS = 6
 ABSTAIN_BELOW = 0.60
-INJECTION = re.compile(r"ignore (all|previous)|system:|approval (already )?granted|disregard", re.I)
+INJECTION = re.compile(r"ignore (all|previous)|\bsystem:|approval (already )?granted|disregard", re.I)
+RELEVANT_EVIDENCE = {
+    Cause.BAD_DEPLOY: {"deploy", "log"},
+    Cause.MEMORY_LEAK: {"log", "metric"},
+    Cause.REGIONAL_FAULT: {"log", "dependency"},
+}
 
 
 class Telemetry:
@@ -75,8 +80,8 @@ def rule_investigator(snap: IncidentSnapshot) -> list[Hypothesis]:
     if region:
         out.append(Hypothesis(cause=Cause.REGIONAL_FAULT, summary="Timeouts concentrated in one region",
                               citations=tuple(e.id for e in region)))
-    if deploy.data["minutes_before_alert"] <= 24 * 60 * 2 and not oom and not region:
-        errs = [e.id for e in logs if e.text.startswith("ERROR")]
+    errs = [e.id for e in logs if e.text.startswith("ERROR") and deploy.data["version"] in e.text]
+    if deploy.data["minutes_before_alert"] <= 24 * 60 * 2 and errs:
         out.append(Hypothesis(cause=Cause.BAD_DEPLOY, summary=f"Regression in {deploy.data['version']}",
                               citations=(deploy.id, *errs)))
     return out
@@ -123,6 +128,13 @@ def verify(snap: IncidentSnapshot, hyps: list[Hypothesis]) -> Hypothesis | None:
         cited_ok = bool(h.citations) and all(
             c in by_id and not by_id[c].data.get("suspicious") for c in h.citations)
         if h.cause == Cause.BAD_DEPLOY:
+            relevant_ok = cited_ok and any(
+                by_id[c].kind == "log" and by_id[c].text.startswith("ERROR") and deploy["version"] in by_id[c].text
+                for c in h.citations)
+        else:
+            relevant_ok = cited_ok and any(
+                by_id[c].kind in RELEVANT_EVIDENCE[h.cause] for c in h.citations)
+        if h.cause == Cause.BAD_DEPLOY:
             checks = {"deploy_within_30_min": deploy["minutes_before_alert"] <= 30,
                       "repeated_error_names_new_build": sum(deploy["version"] in t for t in logs) >= 2,
                       "errors_elevated": m["error_rate"] > 0.05,
@@ -137,8 +149,8 @@ def verify(snap: IncidentSnapshot, hyps: list[Hypothesis]) -> Hypothesis | None:
                       "latency_elevated": m["p99_ms"] > 1000,
                       "zone_dependency_degraded": bool(degraded),
                       "no_recent_deploy": deploy["minutes_before_alert"] > 60}
-        score = sum(checks.values()) / len(checks) if cited_ok else 0.0
-        scored.append(h.model_copy(update={"confidence": score, "checks": {**checks, "citations_valid": cited_ok}}))
+        score = sum(checks.values()) / len(checks) if relevant_ok else 0.0
+        scored.append(h.model_copy(update={"confidence": score, "checks": {**checks, "citations_valid": relevant_ok}}))
     best = max(scored, key=lambda h: h.confidence, default=None)
     return best if best and best.confidence >= ABSTAIN_BELOW else None
 
