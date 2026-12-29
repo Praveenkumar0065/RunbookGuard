@@ -65,9 +65,15 @@ class Engine:
         for e in snap.evidence:
             if e.data.get("suspicious"):
                 self._emit(iid, "investigate", f"Quarantined {e.id}: looks like an injected instruction")
-        hyps = agents.investigate(snap)
-        self._emit(iid, "investigate", f"Investigator used {tools.calls} read-only tool calls and "
-                   f"proposed {len(hyps)} hypothesis(es)", hypotheses=[h.summary for h in hyps])
+        hyps, meta = agents.investigate_with_meta(snap)
+        if meta.get("fallback_reason"):
+            self._emit(iid, "investigate",
+                       f"Gemini investigator failed ({meta['fallback_reason']}); fell back to rules",
+                       **meta)
+        self._emit(iid, "investigate",
+                   f"Investigator ({meta['investigator']}) used {tools.calls} read-only tool calls and "
+                   f"proposed {len(hyps)} hypothesis(es)",
+                   hypotheses=[h.summary for h in hyps], **meta)
         return {"snapshot": snap, "hypotheses": hyps}
 
     def _verify(self, s: State):

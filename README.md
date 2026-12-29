@@ -16,6 +16,7 @@ A service has a 10-minute cooldown after a change; use **Clear cooldowns** befor
 
     python -m pytest -q                    # tests
     python -m runbookguard.evaluate        # table of all seeded incidents
+    python -m scripts.try_llm              # run all scenarios with Gemini (no approvals)
 
 ## Settings (environment variables)
 | Name | Effect |
@@ -23,7 +24,7 @@ A service has a 10-minute cooldown after a change; use **Clear cooldowns** befor
 | `RG_APPROVER_TOKEN` | Approver token. Change it for anything beyond a local demo |
 | `REDIS_URL` | Use Redis lease locks, e.g. `redis://127.0.0.1:6379` |
 | `RG_AUDIT_DB` | SQLite file for the audit log (default: in memory) |
-| `RG_USE_LLM=1`, `ANTHROPIC_API_KEY`, `RG_MODEL` | LLM Investigator. **Not yet tested against the live API** |
+| `RG_USE_LLM=1`, `GEMINI_API_KEY`, `RG_MODEL` | Gemini Investigator (default `gemini-3.5-flash-lite`; ran live on the five seeded scenarios only). Falls back to rules on error |
 | `RG_SAMPLE_DELAY` | Seconds between bake samples (default 0.7) |
 
 ## MCP servers

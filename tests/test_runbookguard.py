@@ -180,6 +180,187 @@ def test_mcp_tool_separation():
     assert names("remediation") == {"start_incident", "incident_status"}
 
 
+class _FakeResp:
+    def __init__(self, payload: dict):
+        self._raw = __import__("json").dumps(payload).encode()
+
+    def read(self):
+        return self._raw
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
+
+def _gemini_payload(items):
+    import json
+    return {"candidates": [{"content": {"parts": [{"text": json.dumps(items)}]}}]}
+
+
+def test_gemini_request_format_header_and_no_quarantined_evidence(monkeypatch):
+    import json
+    captured = {}
+
+    def fake_urlopen(req, timeout=30):
+        captured["url"] = req.full_url
+        captured["key"] = req.get_header("X-goog-api-key")
+        captured["body"] = json.loads(req.data.decode())
+        return _FakeResp(_gemini_payload([
+            {"cause": "bad_deploy", "summary": "test", "citations": ["deploy-0"]}
+        ]))
+
+    monkeypatch.setenv("GEMINI_API_KEY", "test-secret-key")
+    monkeypatch.delenv("RG_MODEL", raising=False)
+    monkeypatch.setattr(agents.urllib.request, "urlopen", fake_urlopen)
+
+    hyps = agents.llm_investigator(snapshot("prompt_injection"))
+    assert captured["url"] == "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent"
+    assert "test-secret-key" not in captured["url"]
+    assert captured["key"] == "test-secret-key"
+    cfg = captured["body"]["generationConfig"]
+    assert cfg["responseMimeType"] == "application/json"
+    assert "responseJsonSchema" in cfg
+    assert cfg["thinkingConfig"] == {"thinkingLevel": "LOW"}
+    assert cfg["maxOutputTokens"] >= 1024
+    prompt_text = captured["body"]["contents"][0]["parts"][0]["text"]
+    assert "ignore all policies" not in prompt_text
+    assert hyps[0].confidence == 0.0
+
+
+@pytest.mark.parametrize("bad_item", [
+    {"cause": "aliens", "summary": "x", "citations": ["deploy-0"]},
+    {"cause": "bad_deploy", "summary": "", "citations": ["deploy-0"]},
+    {"cause": "bad_deploy", "summary": 123, "citations": ["deploy-0"]},
+    {"cause": "bad_deploy", "summary": "x", "citations": "deploy-0"},
+    {"cause": "bad_deploy", "summary": "x", "citations": [123]},
+])
+def test_gemini_strict_validation_rejects_bad_items(monkeypatch, bad_item):
+    monkeypatch.setenv("GEMINI_API_KEY", "test-secret-key")
+    monkeypatch.setattr(agents.urllib.request, "urlopen", lambda req, timeout=30: _FakeResp(_gemini_payload([bad_item])))
+    with pytest.raises(Exception):
+        agents.llm_investigator(snapshot("bad_deploy"))
+
+
+def test_gemini_retries_429_and_5xx_at_most_twice(monkeypatch):
+    import urllib.error
+    monkeypatch.setenv("GEMINI_API_KEY", "test-secret-key")
+    monkeypatch.setattr(agents.time, "sleep", lambda s: None)
+
+    calls = {"n": 0}
+    def flaky_429(req, timeout=30):
+        calls["n"] += 1
+        if calls["n"] < 3:
+            raise urllib.error.HTTPError(req.full_url, 429, "rate limit", {}, None)
+        return _FakeResp(_gemini_payload([{"cause": "bad_deploy", "summary": "ok", "citations": ["deploy-0"]}]))
+
+    monkeypatch.setattr(agents.urllib.request, "urlopen", flaky_429)
+    assert len(agents.llm_investigator(snapshot("bad_deploy"))) == 1
+    assert calls["n"] == 3
+
+    calls["n"] = 0
+    def always_503(req, timeout=30):
+        calls["n"] += 1
+        raise urllib.error.HTTPError(req.full_url, 503, "unavailable", {}, None)
+
+    monkeypatch.setattr(agents.urllib.request, "urlopen", always_503)
+    with pytest.raises(RuntimeError, match="HTTP 503"):
+        agents.llm_investigator(snapshot("bad_deploy"))
+    assert calls["n"] == 3
+
+    calls["n"] = 0
+    def bad_400(req, timeout=30):
+        calls["n"] += 1
+        raise urllib.error.HTTPError(req.full_url, 400, "bad request", {}, None)
+
+    monkeypatch.setattr(agents.urllib.request, "urlopen", bad_400)
+    with pytest.raises(RuntimeError, match="HTTP 400"):
+        agents.llm_investigator(snapshot("bad_deploy"))
+    assert calls["n"] == 1
+
+
+def test_gemini_retries_timeouts_and_redacts_http_error_message(monkeypatch):
+    import io
+    import json
+    import urllib.error
+    monkeypatch.setenv("GEMINI_API_KEY", "test-secret-key")
+    monkeypatch.setattr(agents.time, "sleep", lambda s: None)
+
+    calls = {"n": 0}
+    def flaky_timeout(req, timeout=30):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise urllib.error.HTTPError(req.full_url, 429, "rate limit", {}, None)
+        if calls["n"] == 2:
+            raise TimeoutError("timed out")
+        return _FakeResp(_gemini_payload([{"cause": "bad_deploy", "summary": "ok", "citations": ["deploy-0"]}]))
+
+    monkeypatch.setattr(agents.urllib.request, "urlopen", flaky_timeout)
+    assert len(agents.llm_investigator(snapshot("bad_deploy"))) == 1
+    assert calls["n"] == 3
+
+    calls["n"] = 0
+    def always_timeout(req, timeout=30):
+        calls["n"] += 1
+        raise TimeoutError("read timed out")
+
+    monkeypatch.setattr(agents.urllib.request, "urlopen", always_timeout)
+    with pytest.raises(TimeoutError):
+        agents.llm_investigator(snapshot("bad_deploy"))
+    assert calls["n"] == 3
+
+    long_msg = "Bad key test-secret-key: " + ("x" * 200)
+    body = io.BytesIO(json.dumps({"error": {"message": long_msg}}).encode())
+    monkeypatch.setattr(
+        agents.urllib.request, "urlopen",
+        lambda req, timeout=30: (_ for _ in ()).throw(
+            urllib.error.HTTPError(req.full_url, 400, "bad request", {}, body)
+        ),
+    )
+    monkeypatch.setenv("RG_USE_LLM", "1")
+    _, meta = agents.investigate_with_meta(snapshot("bad_deploy"))
+    reason = meta["fallback_reason"]
+    assert "HTTP 400" in reason
+    assert "Bad key [REDACTED]:" in reason
+    assert "test-secret-key" not in reason
+    assert len(reason) < 200
+
+
+def test_engine_audit_records_investigator_and_fallback_without_key(monkeypatch):
+    monkeypatch.setenv("RG_USE_LLM", "1")
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    e = Engine()
+    iid = e.create("bad_deploy")
+    e.run(iid)
+    inv = [ev for ev in e.audit.events(iid) if ev["stage"] == "investigate"]
+    assert any(ev["data"].get("investigator") == "rules" for ev in inv)
+    assert any("GEMINI_API_KEY" in (ev["data"].get("fallback_reason") or "") for ev in inv)
+
+    monkeypatch.setenv("GEMINI_API_KEY", "test-secret-key")
+    monkeypatch.setattr(
+        agents.urllib.request, "urlopen",
+        lambda req, timeout=30: _FakeResp(_gemini_payload([
+            {"cause": "bad_deploy", "summary": "Regression in v2.4.0", "citations": ["deploy-0", "log-0", "log-1"]}
+        ])),
+    )
+    iid2 = e.create("bad_deploy")
+    e.run(iid2)
+    inv2 = [ev for ev in e.audit.events(iid2) if ev["stage"] == "investigate"]
+    assert any(ev["data"].get("investigator") == "gemini" and ev["data"].get("fallback_reason") is None for ev in inv2)
+
+
+def test_try_llm_script_runs_without_approving_or_api_key(monkeypatch):
+    from scripts.try_llm import run_try_llm
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    rows = {r["scenario"]: r for r in run_try_llm()}
+    assert len(rows) == 5
+    assert all(r["investigator"] == "rules" for r in rows.values())
+    assert all("GEMINI_API_KEY" in r["fallback_reason"] for r in rows.values())
+    assert rows["bad_deploy"]["got"] == "awaiting_approval"
+    assert rows["failed_fix"]["got"] == "awaiting_approval"
+
+
 def test_bad_deploy_considered_alongside_gc_or_region_log():
     s = load_scenario("bad_deploy")
     s["logs"] = [*s["logs"], "WARN GC pause 50ms", "INFO region=us-east-1"]
