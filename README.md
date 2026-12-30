@@ -50,4 +50,4 @@ A service has a 10-minute cooldown after a change; use **Clear cooldowns** befor
 - The audit hash chain exposes edits to rows, but not removal of the newest rows.
 
 ## AI attribution
-Claude (Anthropic) generated the initial code, tests, documentation, slides and draft demo recording.
+Claude (Anthropic) generated the initial code, tests, documentation, slides and draft demo recording. Google Antigravity and Gemini were used for debugging, failure-handling hardening, Gemini investigator integration, and submission verification.
