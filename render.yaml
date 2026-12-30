@@ -1,0 +1,10 @@
+# Public demo: mock control plane only, rule-based investigator, no API keys.
+services:
+  - type: web
+    name: runbookguard
+    runtime: docker
+    plan: free
+    healthCheckPath: /api/scenarios
+    envVars:
+      - key: RG_APPROVER_TOKEN
+        value: demo-approver

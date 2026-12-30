@@ -1,0 +1,8 @@
+.git
+.venv
+bin
+__pycache__
+.pytest_cache
+*.db
+.env
+*.zip
